@@ -24,6 +24,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -71,6 +72,44 @@ def http_call(base: str, method: str, path: str, body=None, timeout: int = 60):
             return exc.code, json.loads(raw)
         except json.JSONDecodeError:
             return exc.code, {"raw": raw}
+
+
+def _state_signature(state: dict) -> str:
+    keys = ("dim", "initial", "initial_grad", "avg_loss", "valid_steps",
+            "shard_count", "shards")
+    return json.dumps({k: state.get(k) for k in keys}, sort_keys=True,
+                      default=str)
+
+
+def _selfcheck_concurrency(base: str) -> bool:
+    """核验进行中并发发普通请求，验证自检不持有全局锁。"""
+    results = {}
+
+    def fire_selfcheck():
+        results["selfcheck"] = http_call(base, "POST", "/api/selfcheck", {},
+                                         timeout=120)
+
+    t = threading.Thread(target=fire_selfcheck, daemon=True)
+    t.start()
+    latencies = []
+    ok = True
+    for _ in range(5):
+        t0 = time.perf_counter()
+        status, _body = http_call(base, "GET", "/api/state", timeout=10)
+        dt = time.perf_counter() - t0
+        latencies.append(dt)
+        if status != 200 or dt > 1.5:
+            ok = False
+    t.join(timeout=120)
+    sc_status, sc = results.get("selfcheck", (None, {}))
+    sc_ok = sc_status == 200 and sc.get("ok") is True
+    worst = max(latencies) if latencies else 0.0
+    return record(
+        "HTTP /api/selfcheck 不堵并发（自检中普通请求 ≤1.5s）",
+        ok and sc_ok,
+        f"自检状态={sc_status}；并发请求最大延迟={worst * 1000:.1f}ms",
+        max_concurrent_ms=round(worst * 1000, 1),
+    )
 
 
 def run_http_contract(base: str, external: bool) -> bool:
@@ -198,6 +237,43 @@ def run_http_contract(base: str, external: bool) -> bool:
     failed = [c["name"] for c in checks if not c["ok"]]
     ok_all &= record("HTTP /api/selfcheck 全部核心检查通过", sc_ok,
                      f"checks={len(checks)} failed={failed}")
+
+    # --- 大初态 / 非有限 / 并发 -------------------------------------------------
+    http_call(base, "POST", "/api/config", {"dim": 1, "initial": [1e9]})
+    status, big = http_call(base, "POST", "/api/shards/1/submit",
+                            {"steps": [[1, 0.75, 249999999.25, 1e9]]})
+    http_call(base, "POST", "/api/shards/2/submit",
+              {"steps": [[1, 0.75, 249999999.25, 1e9]]})
+    http_call(base, "POST", "/api/shards/1/replace",
+              {"steps": [[1, 0.75, 249999999.25, 1e9], [0, 9, 9, -9]]})
+    _, big_state = http_call(base, "GET", "/api/state")
+    _, big_ins = http_call(base, "GET", "/api/shards/1")
+    b_loss = big_state.get("avg_loss")
+    b_grad = (big_state.get("initial_grad") or [None])[0]
+    b_st = ((big_ins.get("inspection") or {}).get("rows") or [{}])[0].get("state", [None])[0]
+    ok_all &= record(
+        "HTTP 1e9 初态：均损0.571289/梯度-0.650391/状态非0（≤1e-6）",
+        b_loss is not None and abs(b_loss - 0.571289) <= 1e-6
+        and b_grad is not None and abs(b_grad - (-0.650391)) <= 1e-6
+        and b_st is not None and abs(b_st - 999999999.25) <= 1e-6,
+        f"loss={b_loss} grad={b_grad} state0={b_st}",
+        avg_loss=b_loss, initial_grad=b_grad,
+    )
+
+    # 非有限结果：4xx 且绝无 500，且现态保持
+    before_state = big_state
+    status500, nonfinite = http_call(
+        base, "POST", "/api/shards/77/submit",
+        {"steps": [[1, 1.0, 1.7e308, 0.0]]})
+    _, after_state = http_call(base, "GET", "/api/state")
+    ok_all &= record(
+        "HTTP 非有限结果 4xx 拒收（非500）且现态保持",
+        400 <= status500 < 500 and _state_signature(after_state) == _state_signature(before_state),
+        f"status={status500} error={nonfinite.get('error')}",
+    )
+
+    # 自检不堵并发：核验进行中，普通请求应立即返回（阈值 1.5s）。
+    ok_all &= _selfcheck_concurrency(base)
 
     if external:
         print("  （外部 base-url 模式：测试已在运行中的 Compose 服务上执行，"

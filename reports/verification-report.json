@@ -10,18 +10,18 @@
       "ok": true,
       "detail": "均损=0.740000000, g1首步∂g=-0.120000000, GD后s0=2.030000000, 均损=0.739192250",
       "metrics": {
-        "avg_loss": 0.7399999999999999,
-        "gate_grad_shard1_step0": -0.1200000000000001,
-        "s0_after_gd": 2.0300000000000002,
-        "loss_after_gd": 0.7391922499999999
+        "avg_loss": 0.74,
+        "gate_grad_shard1_step0": -0.12000000000000008,
+        "s0_after_gd": 2.03,
+        "loss_after_gd": 0.73919225
       }
     },
     {
       "name": "随机一致性 300 组（含乱序/填充/边界门控0与1/负片号）",
       "ok": true,
-      "detail": "对暴力全链最大偏差 1.066e-14（阈值1e-9）；乱序-有序最大偏差 7.105e-15（阈值1e-12）",
+      "detail": "对暴力全链最大偏差 7.105e-15（阈值1e-9）；乱序-有序最大偏差 7.105e-15（阈值1e-12）",
       "metrics": {
-        "worst_diff": 1.0658141036401503e-14,
+        "worst_diff": 7.105427357601002e-15,
         "worst_order_diff": 7.105427357601002e-15,
         "trials": 300
       }
@@ -57,19 +57,29 @@
       "metrics": {}
     },
     {
-      "name": "内存增量 ≤64MiB（实测 40.81 MiB）",
+      "name": "大初态相消/跨量级缩放/非有限4xx拒收保态",
       "ok": true,
-      "detail": "rss 11.4→52.2 MiB",
+      "detail": "损=0.571289, g=-0.650391, 缩放最坏相对偏差=0.0e+00",
       "metrics": {
-        "mem_delta_mib": 40.81
+        "avg_loss": 0.5712890625,
+        "initial_grad": -0.650390625,
+        "scale_worst_rel": 0.0
+      }
+    },
+    {
+      "name": "内存增量 ≤64MiB（实测 47.78 MiB）",
+      "ok": true,
+      "detail": "rss 11.4→59.2 MiB",
+      "metrics": {
+        "mem_delta_mib": 47.78
       }
     },
     {
       "name": "定长操作 1k→10k 片不线性变慢（中位延迟阈值内且倍率≤4）",
       "ok": true,
-      "detail": "inspect_shard: 1k=1.463ms 10k=1.119ms ratio=0.77；replace_shard: 1k=1.373ms 10k=1.217ms ratio=0.89；submit_shard: 1k=0.568ms 10k=0.669ms ratio=1.18；delete_shard: 1k=0.474ms 10k=0.510ms ratio=1.08；swap_two_shards: 1k=1.584ms 10k=1.616ms ratio=1.02；update_initial_gd: 1k=0.048ms 10k=0.012ms ratio=0.24；朴素全链前向+反向对照: 624.1ms",
+      "detail": "inspect_shard: 1k=5.903ms 10k=10.383ms ratio=1.76；replace_shard: 1k=8.275ms 10k=8.057ms ratio=0.97；submit_shard: 1k=4.059ms 10k=6.721ms ratio=1.66；delete_shard: 1k=3.620ms 10k=5.949ms ratio=1.64；swap_two_shards: 1k=14.137ms 10k=21.449ms ratio=1.52；update_initial_gd: 1k=0.509ms 10k=0.323ms ratio=0.63；朴素全链前向+反向对照: 669.5ms",
       "metrics": {
-        "naive_full_chain_ms": 624.12
+        "naive_full_chain_ms": 669.47
       }
     },
     {
@@ -87,19 +97,19 @@
     {
       "name": "HTTP 边界样例：均损0.74 / 1号首步门控梯度-0.12",
       "ok": true,
-      "detail": "status=200 avg_loss=0.7399999999999999 gate_grad=-0.1200000000000001",
+      "detail": "status=200 avg_loss=0.74 gate_grad=-0.12000000000000008",
       "metrics": {
-        "avg_loss": 0.7399999999999999,
-        "gate_grad": -0.1200000000000001
+        "avg_loss": 0.74,
+        "gate_grad": -0.12000000000000008
       }
     },
     {
       "name": "HTTP 步长1 GD：初态2.03，均损0.739192(≤1e-6)",
       "ok": true,
-      "detail": "status=200 s0=2.0300000000000002 loss=0.7391922499999999",
+      "detail": "status=200 s0=2.03 loss=0.73919225",
       "metrics": {
-        "s0": 2.0300000000000002,
-        "loss_after_gd": 0.7391922499999999
+        "s0": 2.03,
+        "loss_after_gd": 0.73919225
       }
     },
     {
@@ -159,8 +169,31 @@
     {
       "name": "HTTP /api/selfcheck 全部核心检查通过",
       "ok": true,
-      "detail": "checks=6 failed=[]",
+      "detail": "checks=7 failed=[]",
       "metrics": {}
+    },
+    {
+      "name": "HTTP 1e9 初态：均损0.571289/梯度-0.650391/状态非0（≤1e-6）",
+      "ok": true,
+      "detail": "loss=0.5712890625 grad=-0.650390625 state0=999999999.25",
+      "metrics": {
+        "avg_loss": 0.5712890625,
+        "initial_grad": -0.650390625
+      }
+    },
+    {
+      "name": "HTTP 非有限结果 4xx 拒收（非500）且现态保持",
+      "ok": true,
+      "detail": "status=400 error=序列损失溢出（结果非有限），已拒收且保持现态",
+      "metrics": {}
+    },
+    {
+      "name": "HTTP /api/selfcheck 不堵并发（自检中普通请求 ≤1.5s）",
+      "ok": true,
+      "detail": "自检状态=200；并发请求最大延迟=67.0ms",
+      "metrics": {
+        "max_concurrent_ms": 67.0
+      }
     }
   ]
 }

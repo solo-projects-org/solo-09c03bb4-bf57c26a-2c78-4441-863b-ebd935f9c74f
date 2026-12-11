@@ -17,6 +17,16 @@ function fmt(x, digits = 6) {
   if (x === null || x === undefined || Number.isNaN(x)) return "—";
   const v = Number(x);
   if (!Number.isFinite(v)) return "—";
+  if (v === 0) return "0";
+  const a = Math.abs(v);
+  // 跨量级保留非零值：极小/极大值用科学计数法，避免 toFixed 把 1e-30 截成 0。
+  if (a < 1e-4 || a >= 1e9) {
+    const s = v.toExponential(Math.max(0, Math.min(12, digits)));
+    // 去掉尾数多余的 0：1.230000e+5 → 1.23e+5
+    return s.replace(/(\.\d*?[1-9])0+(e)/, "$1$2")
+            .replace(/\.0+(e)/, "$1")
+            .replace("e+", "e");
+  }
   // 去掉 toFixed 产生的多余尾零，同时保留 -0.12 / 2.03 / 0.739192 这类形态
   return parseFloat(v.toFixed(digits)).toString();
 }
@@ -27,8 +37,20 @@ function fmtVec(arr, digits = 6) {
 }
 
 function norm2(arr) {
-  if (!arr) return null;
-  return Math.sqrt(arr.reduce((s, v) => s + v * v, 0));
+  if (!arr || arr.length === 0) return null;
+  // 缩放求范数：避免 v² 在极大/极小时上溢或下溢。
+  let scale = 0;
+  for (const x of arr) {
+    const a = Math.abs(Number(x));
+    if (a > scale) scale = a;
+  }
+  if (scale === 0) return 0;
+  let sum = 0;
+  for (const x of arr) {
+    const y = Number(x) / scale;
+    sum += y * y;
+  }
+  return scale * Math.sqrt(sum);
 }
 
 function logLine(message, kind = "info") {
@@ -113,6 +135,12 @@ function renderDashboard(data) {
   if (document.activeElement !== $("dimInput")) $("dimInput").value = data.dim;
   if (document.activeElement !== $("initialInput")) {
     $("initialInput").value = (data.initial || []).map((v) => fmt(v, 9)).join(", ");
+  }
+  // 顶栏与仪表盘同步：D / M 立即更新，不再等下一个 15s 健康轮询。
+  const badge = $("healthBadge");
+  if (badge && badge.dataset.online !== "0" && data.dim !== undefined) {
+    badge.className = "badge badge-ok";
+    badge.textContent = `服务在线 · D=${data.dim} · M=${data.shard_count ?? 0}`;
   }
 }
 
@@ -226,6 +254,7 @@ async function selectShard(sid) {
     renderInspection(data.inspection);
   } catch (err) {
     logLine(`查片 ${sid} 失败：${err.message}`, "err");
+    clearInspection();
   }
 }
 
@@ -320,6 +349,7 @@ async function loadCanonical() {
   state.selectedSid = 1;
   renderInspection(data.inspect_shard_1);
   seedCanonicalEditor();
+  selectShard(1);  // 选片与顶栏/列表保持同步
   logLine("已载入题面边界样例：先交 2 号片，再乱序交 1 号片（含填充行）", "ok");
   logLine(`均损=${fmt(data.state.avg_loss, 9)}；1号首步门控梯度=${fmt(
     data.inspect_shard_1.rows[0].gate_grad[0], 9)}`, "ok");
@@ -371,6 +401,15 @@ async function resetInitialOnly() {
   const initial = parseVecText($("initialInput").value, dim, "初态");
   const data = await api("POST", "/api/initial", { initial });
   renderDashboard(data.dashboard);
+  // 初态变了，当前选片的状态/梯度也变了：重新拉取，避免视窗与状态失步。
+  if (state.selectedSid !== null) {
+    try {
+      const ins = await api("GET", `/api/shards/${encodeURIComponent(state.selectedSid)}`);
+      renderInspection(ins.inspection);
+    } catch {
+      clearInspection();
+    }
+  }
   logLine(`初态已重置为 [${fmtVec(initial, 6)}]（分片保留）`, "ok");
 }
 
@@ -421,13 +460,14 @@ async function runSelfcheck() {
 // ---------------------------------------------------------------------------
 
 async function checkHealth() {
+  const b = $("healthBadge");
   try {
     const h = await api("GET", "/api/health");
-    const b = $("healthBadge");
+    b.dataset.online = "1";
     b.className = "badge badge-ok";
     b.textContent = `服务在线 · D=${h.engine.dim} · M=${h.engine.shard_count}`;
   } catch {
-    const b = $("healthBadge");
+    b.dataset.online = "0";
     b.className = "badge badge-err";
     b.textContent = "服务离线";
   }

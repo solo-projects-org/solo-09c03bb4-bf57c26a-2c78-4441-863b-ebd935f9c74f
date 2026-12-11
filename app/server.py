@@ -128,13 +128,24 @@ class BenchHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": False, "error": "未找到路由"}, 404)
             return
         try:
-            with self.state.lock:
+            # 内置核验在独立引擎上运行、不读写会话，故不持全局锁，
+            # 避免数秒的核验堵住其它并发请求。
+            if method == "POST" and parts == ["api", "selfcheck"]:
                 self.dispatch(method, parts)
+            else:
+                with self.state.lock:
+                    self.dispatch(method, parts)
         except RejectError as exc:
             self.send_json({"ok": False, "error": str(exc),
                             "status": exc.status}, exc.status)
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except OverflowError as exc:
+            # 数值超出双精度：按 4xx 数值拒收处理，绝不改动现态。
+            self.send_json({"ok": False,
+                            "error": f"数值超出双精度范围（结果非有限），已拒收且保持"
+                                     f"现态: {exc}",
+                            "status": 400}, 400)
         except Exception as exc:  # noqa: BLE001 - 服务不能因单请求崩溃
             traceback.print_exc()
             self.send_json({"ok": False,

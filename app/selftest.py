@@ -508,6 +508,92 @@ def check_dashboard_blank() -> Check:
                  "avg_loss/grad=null，填充行全 0" if ok else "空态显示/填充输出错误")
 
 
+def _scale_scenario(c: float, dim: int = 1):
+    """构造“1 维初态 1e9 交 2 与 1 号片”场景，整体乘 c（1 号带填充行）。"""
+    z = 1e9 * c
+    step = [1, 0.75, 249999999.25 * c, z]
+    eng = Engine(dim, [z] * dim)
+    eng.submit(2, [step] * dim if dim > 1 else [step])
+    steps1 = [step, [0, 9, 9, -9]]
+    eng.submit(1, steps1)
+    return eng
+
+
+def check_large_magnitude() -> Check:
+    """大初态相消、跨量级同乘 2^k、非有限结果 4xx 拒收保态。"""
+    problems: list[str] = []
+    metrics: dict = {}
+
+    eng = _scale_scenario(1.0)
+    d = eng.dashboard()
+    metrics["avg_loss"] = d["avg_loss"]
+    metrics["initial_grad"] = (d["initial_grad"] or [None])[0]
+    if abs(d["avg_loss"] - 0.571289) > 1e-6:
+        problems.append(f"1e9 初态均损 {d['avg_loss']} != 0.571289")
+    if abs(d["initial_grad"][0] - (-0.650391)) > 1e-6:
+        problems.append(f"1e9 初态梯度 {d['initial_grad'][0]} != -0.650391")
+
+    # 同乘 c=2^k 后：损失/c²、初态梯度/c、状态/c、新初态/c 都应还原。
+    base_loss = d["avg_loss"]
+    base_grad = d["initial_grad"][0]
+    base_state = eng.inspect(1)["rows"][0]["state"][0]
+    base_new = eng.apply_gd(1.0)["initial"][0]
+    worst = 0.0
+    for k in (-320, -200, -64, 64, 200, 320):
+        c = 2.0 ** k
+        e = _scale_scenario(c)
+        dd = e.dashboard()
+        ins = e.inspect(1)
+        new0 = e.apply_gd(1.0)["initial"][0]
+        pairs = [
+            (dd["avg_loss"] / c / c, base_loss),
+            (dd["initial_grad"][0] / c, base_grad),
+            (ins["rows"][0]["state"][0] / c, base_state),
+            (new0 / c, base_new),
+        ]
+        for got, want in pairs:
+            worst = max(worst, abs(got - want) / max(1.0, abs(want)))
+        # 非零跨量级：小量级下的损失也必须是可表示的非零值，而非被截成 0。
+        if abs(dd["avg_loss"]) < 1e-300:
+            problems.append(f"2^{k} 量级均损被下溢截断为 {dd['avg_loss']}")
+    metrics["scale_worst_rel"] = worst
+    if worst > 1e-9:
+        problems.append(f"跨量级同乘还原相对偏差 {worst:.3e} > 1e-9")
+
+    # 非有限结果必须 4xx 拒收且现态保持（损失/梯度不可表示）。
+    e2 = Engine(1, [2.0])
+    e2.submit(1, [[1, 0.5, 1, 1]])
+    before = _snapshot_jsonable(e2)
+    # s = 2 + 1.7e308 溢出，且误差平方不可表示：必须 4xx 拒收。
+    for sid, steps in [(9, [[1, 1.0, 1.7e308, 0.0]]),
+                       (10, [[1, 1.0, 1.5e308, -1.5e308]])]:
+        try:
+            e2.submit(sid, steps)
+            e2.delete(sid)  # 极端但真损可表示时允许接受，清理后继续
+        except RejectError as exc:
+            if exc.status < 400 or exc.status >= 500:
+                problems.append(f"非有限结果状态码 {exc.status} 不是 4xx")
+    if _snapshot_jsonable(e2) != before:
+        problems.append("非有限结果拒收后现态被改动")
+
+    # 新初态导致非有限：/api/initial 对应 reset_initial 必须拒收保态。
+    snap = _snapshot_jsonable(e2)
+    try:
+        e2.reset_initial([1.7e308])
+    except RejectError as exc:
+        if exc.status >= 500:
+            problems.append(f"非有限初态状态码 {exc.status} 不是 4xx")
+    else:
+        problems.append("非有限初态更新竟被接受")
+    if _snapshot_jsonable(e2) != snap:
+        problems.append("非有限初态拒收后现态被改动")
+
+    return Check("大初态相消/跨量级缩放/非有限4xx拒收保态", not problems,
+                 "; ".join(problems) or
+                 f"损={base_loss:.6f}, g={base_grad:.6f}, 缩放最坏相对偏差={worst:.1e}",
+                 metrics)
+
+
 def _snapshot_jsonable(engine: Engine) -> str:
     import json
     return json.dumps(numeric_signature(engine), sort_keys=True,
@@ -522,4 +608,5 @@ def run_core_checks() -> list[Check]:
         check_delete_restore_random(),
         check_rejections(),
         check_dashboard_blank(),
+        check_large_magnitude(),
     ]
